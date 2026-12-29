@@ -1,4 +1,4 @@
-name: TizenBrew Plus JS validation
+name: TizenBrew Plus build and WGT
 on:
   workflow_dispatch:
   push:
@@ -11,6 +11,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: '20'
@@ -37,3 +39,134 @@ jobs:
           path: |
             tizenbrew-app/TizenBrew/service-nextgen/service/dist/
             tizenbrew-app/TizenBrew/tizenbrew-ui/dist/
+
+  package-legacy:
+    needs: build
+    if: github.ref == 'refs/heads/plus-cache' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    env:
+      SDK_VERSION: '5.6'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: unsigned-js-bundles
+          path: tizenbrew-app/TizenBrew
+      - name: Prepare widget contents
+        run: |
+          set -euo pipefail
+          app=tizenbrew-app/TizenBrew
+          stage="$RUNNER_TEMP/plus-widget"
+          mkdir -p "$stage/service-nextgen/service" "$stage/tizenbrew-ui"
+          test -s "$app/service-nextgen/service/dist/index.js"
+          test -s "$app/tizenbrew-ui/dist/index.html"
+          cp "$app/config.xml" "$app/icon.png" LICENSE "$stage/"
+          cp -r "$app/service-nextgen/service/dist" "$stage/service-nextgen/service/"
+          cp -r "$app/tizenbrew-ui/dist" "$stage/tizenbrew-ui/"
+      - name: Install Tizen Studio 5.6 CLI
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y libncurses5 libtinfo5 libsecret-1-0 expect unzip
+          curl --fail --location --retry 3 --output "$RUNNER_TEMP/tizen-installer.bin" "https://download.tizen.org/sdk/Installer/tizen-studio_${SDK_VERSION}/web-cli_Tizen_Studio_${SDK_VERSION}_ubuntu-64.bin"
+          chmod +x "$RUNNER_TEMP/tizen-installer.bin"
+          "$RUNNER_TEMP/tizen-installer.bin" --accept-license "$GITHUB_WORKSPACE/tizen-studio"
+          test -x "$GITHUB_WORKSPACE/tizen-studio/tools/ide/bin/tizen"
+      - name: Configure legacy signing profile
+        env:
+          PLUS_AUTHOR_P12_BASE64: ${{ secrets.PLUS_AUTHOR_P12_BASE64 }}
+          PLUS_AUTHOR_PASSWORD: ${{ secrets.PLUS_AUTHOR_PASSWORD }}
+        run: |
+          set -euo pipefail
+          umask 077
+          sdk="$GITHUB_WORKSPACE/tizen-studio"
+          cli="$sdk/tools/ide/bin/tizen"
+          author_dir="$GITHUB_WORKSPACE/tizen-studio-data/keystore/author"
+          mkdir -p "$author_dir" "$GITHUB_WORKSPACE/tizen-studio-data/profile"
+          if [[ -n "$PLUS_AUTHOR_P12_BASE64" && -n "$PLUS_AUTHOR_PASSWORD" ]]; then
+            printf '%s' "$PLUS_AUTHOR_P12_BASE64" | base64 -d > "$author_dir/tizenbrew-author.p12"
+            export SIGN_PASSWORD="$PLUS_AUTHOR_PASSWORD"
+            echo "SIGNING_MODE=persistent" >> "$GITHUB_ENV"
+          elif [[ -n "$PLUS_AUTHOR_P12_BASE64" || -n "$PLUS_AUTHOR_PASSWORD" ]]; then
+            echo "::error::Configure both signing secrets or neither."
+            exit 1
+          else
+            export SIGN_PASSWORD="$(openssl rand -hex 16)"
+            echo "::add-mask::$SIGN_PASSWORD"
+            "$cli" certificate -a TizenBrewPlus -p "$SIGN_PASSWORD" -n "TizenBrew Plus" -f tizenbrew-author -- "$author_dir"
+            echo "SIGNING_MODE=temporary" >> "$GITHUB_ENV"
+            echo "::warning::Temporary author certificate: this build cannot reliably update an earlier installation in place."
+          fi
+          test -s "$author_dir/tizenbrew-author.p12"
+          test -s "$sdk/tools/certificate-generator/certificates/distributor/sdk-public/tizen-distributor-signer.p12"
+          profiles="$GITHUB_WORKSPACE/tizen-studio-data/profile/profiles.xml"
+          export PROFILES_FILE="$profiles"
+          python3 - <<'PY'
+          import os, pathlib, xml.etree.ElementTree as ET
+          root = ET.parse('.github/assets/profiles.xml').getroot()
+          root.set('active', 'TizenBrew-Old')
+          for profile in list(root):
+              if profile.get('name') != 'TizenBrew-Old':
+                  root.remove(profile)
+                  continue
+              for item in profile:
+                  for key, value in item.attrib.items():
+                      item.set(key, value.replace('$GITHUB_WORKSPACE', os.environ['GITHUB_WORKSPACE']).replace('$KEY_PW', os.environ['SIGN_PASSWORD']))
+          ET.ElementTree(root).write(os.environ['PROFILES_FILE'], encoding='UTF-8', xml_declaration=True)
+          PY
+          "$cli" cli-config "profiles.path=$profiles"
+      - name: Sign and verify WGT
+        run: |
+          set -euo pipefail
+          cli="$GITHUB_WORKSPACE/tizen-studio/tools/ide/bin/tizen"
+          mkdir -p "$GITHUB_WORKSPACE/plus-release"
+          timeout 180 "$cli" package -t wgt -s TizenBrew-Old -o "$GITHUB_WORKSPACE/plus-release" -- "$RUNNER_TEMP/plus-widget"
+          mapfile -t widgets < <(find "$GITHUB_WORKSPACE/plus-release" -maxdepth 1 -type f -name '*.wgt')
+          test "${#widgets[@]}" -eq 1
+          final="$GITHUB_WORKSPACE/plus-release/TizenBrewPlus.wgt"
+          if [[ "${widgets[0]}" != "$final" ]]; then mv "${widgets[0]}" "$final"; fi
+          unzip -t "$final"
+          python3 - "$final" <<'PY'
+          import sys, zipfile, xml.etree.ElementTree as ET
+          with zipfile.ZipFile(sys.argv[1]) as widget:
+              names = set(widget.namelist())
+              required = {'config.xml', 'icon.png', 'author-signature.xml', 'signature1.xml',
+                          'tizenbrew-ui/dist/index.html', 'service-nextgen/service/dist/index.js'}
+              missing = required - names
+              if missing:
+                  raise SystemExit('Missing WGT entries: ' + ', '.join(sorted(missing)))
+              config = ET.fromstring(widget.read('config.xml'))
+              app = config.find('{http://tizen.org/ns/widgets}application')
+              assert app.get('package') == 'xvvl3S1bvH', 'Unexpected package ID'
+          PY
+          cd "$GITHUB_WORKSPACE/plus-release"
+          sha256sum TizenBrewPlus.wgt > TizenBrewPlus.wgt.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TizenBrewPlus-signed-wgt
+          path: plus-release/
+          if-no-files-found: error
+      - name: Publish GitHub release for Installer
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="plus-alpha-${GITHUB_RUN_NUMBER}-${GITHUB_RUN_ATTEMPT}"
+          notes="$RUNNER_TEMP/release-notes.txt"
+          {
+            echo "Experimental fork of reisxd/TizenBrew (GPL-3.0)."
+            echo "Source commit: $GITHUB_SHA"
+            echo "Legacy Tizen distributor profile; no physical TV test has been performed."
+            echo "Use the official TizenBrew Installer with Aymano200/TizenBrew."
+            echo "Signing mode: $SIGNING_MODE."
+            if [[ "$SIGNING_MODE" == temporary ]]; then
+              echo "This build uses a new temporary author certificate. In-place updates across builds or over upstream TizenBrew may be rejected. Back up settings before removing an existing installation."
+            fi
+            echo "Dependencies retain upstream versions; security audit remains pending."
+          } > "$notes"
+          gh release create "$tag" plus-release/TizenBrewPlus.wgt plus-release/TizenBrewPlus.wgt.sha256 --target "$GITHUB_SHA" --title "TizenBrew Plus Alpha — build ${GITHUB_RUN_NUMBER}" --notes-file "$notes" --latest
