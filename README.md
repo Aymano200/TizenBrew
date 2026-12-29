@@ -1,3 +1,11 @@
+# TizenBrew Plus — experimental fork
+
+Modified 2026-12-29, based on reisxd/TizenBrew commit `14760a371fa5132e6f93200f3045c5bbc5a9d1ca`.
+GPL-3.0-only; original copyright and notices retained. This is not an official upstream release.
+See [build, installation and regression tests](docs/PLUS.md). No physical TV testing has been performed.
+
+---
+
 # 🍺 TizenBrew
 
 <p align="center">

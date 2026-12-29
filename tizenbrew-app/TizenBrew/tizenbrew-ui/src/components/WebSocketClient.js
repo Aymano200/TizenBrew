@@ -10,7 +10,8 @@ const Events = {
     GetServiceStatuses: 7,
     Error: 8,
     CanLaunchModules: 9,
-    ModuleAction: 10
+    ModuleAction: 10,
+    PrepareModule: 11
 };
 
 class Client {
@@ -23,6 +24,7 @@ class Client {
         this.pendingEvents = [];
         this.modulesLoaded = false;
         this.modules = [];
+        this.preparingModule = false;
     }
 
     onOpen() {
@@ -159,6 +161,19 @@ class Client {
                 break;
             }
 
+            case Events.PrepareModule: {
+                this.preparingModule = false;
+                if (!payload) {
+                    alert('Unable to refresh this module. Try again.');
+                    break;
+                }
+                const module = payload;
+                this.modules = this.modules.map(old => old.fullName === module.fullName ? module : old);
+                this.context.dispatch({ type: 'SET_MODULES', payload: this.modules });
+                this.launchPrepared(module);
+                break;
+            }
+
             case Events.LaunchModule: {
                 const module = this.modules.find(mdl => mdl.fullName === payload);
 
@@ -199,21 +214,10 @@ class Client {
                     });
                     return;
                 }
-                for (const key of module.keys) {
-                    tizen.tvinputdevice.registerKey(key);
-                }
-
-                this.send({
-                    type: Events.LaunchModule,
-                    payload: module
-                });
-
-                if (!module.evaluateScriptOnDocumentStart) {
-                    location.href = module.appPath;
-                }
+                this.launchPrepared(module);
             }
             else if (payload.type === 'appControl') {
-                const module = payload.module;
+                const module = this.modules.find(m => m.fullName === payload.module.fullName) || payload.module;
                 for (const key of module.keys) {
                     tizen.tvinputdevice.registerKey(key);
                 }
@@ -228,6 +232,16 @@ class Client {
         }
     }
 
+    launchPrepared(module) {
+        for (const key of module.keys) {
+            tizen.tvinputdevice.registerKey(key);
+        }
+        this.send({ type: Events.LaunchModule, payload: module });
+        if (!module.evaluateScriptOnDocumentStart) {
+            location.href = module.appPath;
+        }
+    }
+
     processPendingEvents() {
         while (this.pendingEvents.length > 0) {
             const event = this.pendingEvents.shift();
@@ -238,6 +252,10 @@ class Client {
     }
 
     send(data) {
+        if (data.type === Events.PrepareModule) {
+            if (this.preparingModule) return;
+            this.preparingModule = true;
+        }
         this.socket.send(JSON.stringify(data));
     }
 }

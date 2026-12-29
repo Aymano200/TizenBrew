@@ -1,0 +1,39 @@
+name: TizenBrew Plus JS validation
+on:
+  workflow_dispatch:
+  push:
+    branches: [plus-cache]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Install service and test
+        working-directory: tizenbrew-app/TizenBrew/service-nextgen/service
+        run: npm ci
+      - name: Regression tests
+        run: node --test tests/module-source.test.cjs
+      - name: Build legacy service
+        working-directory: tizenbrew-app/TizenBrew/service-nextgen/service
+        run: |
+          npx babel . --out-dir transpiled --copy-files
+          npx --yes @vercel/ncc@0.38.3 build transpiled/index.js -o dist
+          test -s dist/index.js
+      - name: Build legacy UI
+        working-directory: tizenbrew-app/TizenBrew/tizenbrew-ui
+        run: |
+          npm ci --force
+          npm run build
+          test -s dist/index.html
+      - uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-js-bundles
+          path: |
+            tizenbrew-app/TizenBrew/service-nextgen/service/dist/
+            tizenbrew-app/TizenBrew/tizenbrew-ui/dist/

@@ -1,7 +1,7 @@
 "use strict";
 
 const CDP = require('chrome-remote-interface');
-const fetch = require('node-fetch');
+const { fetchAsset, immutable } = require('./moduleSource.js');
 const { Events } = require('./wsCommunication.js');
 const { readConfig } = require('./configuration.js');
 const WebSocket = require('ws');
@@ -18,30 +18,38 @@ function startDebugging(port, queuedEvents, clientConn, ip, mdl, inDebug, appCon
 
             client.on('Runtime.executionContextCreated', (msg) => {
                 if (!mdl.evaluateScriptOnDocumentStart && mdl.name !== '') {
-                    const cache = modulesCache.get(mdl.fullName);
+                    const cacheKey = (mdl.resolvedSource || mdl.fullName) + "/" + mdl.mainFile;
+                    const cache = immutable(mdl.resolvedSource) ? modulesCache.get(cacheKey) : null;
                     if (cache) {
                         client.Runtime.evaluate({ expression: cache, contextId: msg.context.id });
                     } else {
-                        fetch(`https://cdn.jsdelivr.net/${mdl.fullName}/${mdl.mainFile}`).then(res => res.text()).then(modFile => {
-                            modulesCache.set(mdl.fullName, modFile);
+                        fetchAsset(mdl.resolvedSource || mdl.fullName, mdl.mainFile).then(res => res.text()).then(modFile => {
+                            if (immutable(mdl.resolvedSource)) {
+                                if (modulesCache.size >= 16) modulesCache.delete(modulesCache.keys().next().value);
+                                modulesCache.set(cacheKey, modFile);
+                            }
                             client.Runtime.evaluate({ expression: modFile, contextId: msg.context.id });
                         }).catch(e => {
                             client.Runtime.evaluate({ expression: `alert("Failed to load module: '${mdl.fullName}'. Please relaunch TizenBrew to try again.")`, contextId: msg.context.id });
                         });
                     }
                 } else if (mdl.name !== '' && mdl.evaluateScriptOnDocumentStart) {
-                    const cache = modulesCache.get(mdl.fullName);
+                    const cacheKey = (mdl.resolvedSource || mdl.fullName) + "/" + mdl.mainFile;
+                    const cache = immutable(mdl.resolvedSource) ? modulesCache.get(cacheKey) : null;
                     const clientConnection = clientConn.get('wsConn');
                     if (cache) {
                         client.Page.addScriptToEvaluateOnNewDocument({ expression: cache });
-                        sendClientInformation(clientConn, clientConnection.Event(Events.LaunchModule, mdl.name));
+                        sendClientInformation(clientConn, clientConnection.Event(Events.LaunchModule, mdl.fullName));
                     } else {
-                        fetch(`https://cdn.jsdelivr.net/${mdl.fullName}/${mdl.mainFile}`).then(res => res.text()).then(modFile => {
-                            modulesCache.set(mdl.fullName, modFile);
-                            sendClientInformation(clientConn, clientConnection.Event(Events.LaunchModule, mdl.name));
+                        fetchAsset(mdl.resolvedSource || mdl.fullName, mdl.mainFile).then(res => res.text()).then(modFile => {
+                            if (immutable(mdl.resolvedSource)) {
+                                if (modulesCache.size >= 16) modulesCache.delete(modulesCache.keys().next().value);
+                                modulesCache.set(cacheKey, modFile);
+                            }
+                            sendClientInformation(clientConn, clientConnection.Event(Events.LaunchModule, mdl.fullName));
                             client.Page.addScriptToEvaluateOnNewDocument({ expression: modFile });
                         }).catch(e => {
-                            sendClientInformation(clientConn, clientConnection.Event(Events.LaunchModule, mdl.name));
+                            sendClientInformation(clientConn, clientConnection.Event(Events.LaunchModule, mdl.fullName));
                             client.Page.addScriptToEvaluateOnNewDocument({ expression: `alert("Failed to load module: '${mdl.fullName}'. Please relaunch TizenBrew to try again.")` });
                         });
                     }

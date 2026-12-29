@@ -20,18 +20,10 @@ function Item({ children, module, id, state }) {
   }, [focused, ref]);
 
   function handleOnClick() {
-    for (const key of module.keys) {
-      tizen.tvinputdevice.registerKey(key);
-    }
-
     state.client.send({
-      type: Events.LaunchModule,
-      payload: module
+      type: Events.PrepareModule,
+      payload: module.fullName
     });
-
-    if (!module.evaluateScriptOnDocumentStart) {
-      location.href = module.appPath;
-    }
   }
 
   return (

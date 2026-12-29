@@ -1,15 +1,23 @@
 const { readConfig } = require('./configuration.js');
-const fetch = require('node-fetch');
+const { resolveSource, fetchAsset } = require('./moduleSource.js');
+const lastGood = new Map();
 
-function loadModules() {
+function loadModules(only) {
     const config = readConfig();
-    const modules = config.modules;
+    const modules = config.modules.filter(module => !only || module === only);
+    for (const key of lastGood.keys()) { if (config.modules.indexOf(key) === -1) lastGood.delete(key); }
 
     const modulePromises = modules.map(module => {
-        return fetch(`https://cdn.jsdelivr.net/${module}/package.json`)
-            .then(res => res.json())
+        let source;
+        return Promise.resolve().then(() => resolveSource(module)).catch(error => {
+            console.warn("Revision resolution failed for " + module + ": " + error.message);
+            if (lastGood.has(module)) throw error;
+            return module; // compatibility fallback for an initial offline/limited resolution
+        }).then(resolved => {
+            source = resolved;
+            return fetchAsset(source, "package.json");
+        }).then(res => res.json())
             .then(moduleJson => {
-                console
                 let moduleData;
                 const splitData = [
                     module.substring(0, module.indexOf('/')),
@@ -22,10 +30,11 @@ function loadModules() {
                 if (moduleJson.packageType === 'app') {
                     moduleData = {
                         fullName: module,
+                        resolvedSource: source,
                         appName: moduleJson.appName,
                         version: moduleJson.version,
                         name: moduleMetadata.name,
-                        appPath: `http://127.0.0.1:8081/module/${encodeURIComponent(module)}/${moduleJson.appPath}`,
+                        appPath: `http://127.0.0.1:8081/module/${encodeURIComponent(source)}/${moduleJson.appPath.replace(/^\/+/, "")}`,
                         keys: moduleJson.keys ? moduleJson.keys : [],
                         moduleType: moduleMetadata.type,
                         packageType: moduleJson.packageType,
@@ -35,6 +44,7 @@ function loadModules() {
                 } else if (moduleJson.packageType === 'mods') {
                     moduleData = {
                         fullName: module,
+                        resolvedSource: source,
                         appName: moduleJson.appName,
                         version: moduleJson.version,
                         name: moduleMetadata.name,
@@ -59,10 +69,12 @@ function loadModules() {
                     description: `Unknown module ${module}. Please check the module name and try again.`
                 }
 
+                lastGood.set(module, moduleData);
                 return moduleData;
             })
             .catch(e => {
                 console.error(e);
+                if (lastGood.has(module)) return lastGood.get(module);
 
                 const splitData = [
                     module.substring(0, module.indexOf('/')),

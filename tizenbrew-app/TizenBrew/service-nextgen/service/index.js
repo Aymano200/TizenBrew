@@ -8,6 +8,7 @@ module.exports.onStart = function () {
     const path = require('path');
     const { readConfig, writeConfig } = require('./utils/configuration.js');
     const loadModules = require('./utils/moduleLoader.js');
+    const { fetchAsset } = require('./utils/moduleSource.js');
     const startDebugging = require('./utils/debugger.js');
     const startService = require('./utils/serviceLauncher.js');
     const { Connection, Events } = require('./utils/wsCommunication.js');
@@ -26,17 +27,27 @@ module.exports.onStart = function () {
     // HTTP Proxy for modules 
     app.all('*', (req, res) => {
         if (req.url.startsWith('/module/')) {
-            const splittedUrl = req.url.split('/');
-            const encodedModuleName = splittedUrl[2];
-            const moduleName = decodeURIComponent(encodedModuleName);
-            fetch(`https://cdn.jsdelivr.net/${moduleName}/${req.url.replace(`/module/${encodedModuleName}/`, '')}`)
-                .then(fetchRes => {
-                    return fetchRes.body.pipe(res);
-                })
-                .then(() => {
-                    res.setHeader('Access-Control-Allow-Origin', '*');
-                    res.type(path.basename(req.url.replace(`/module/${encodedModuleName}/`, '')).split('.').slice(-1)[0].split('?')[0]);
+            res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
+            res.setHeader('Pragma', 'no-cache');
+            res.setHeader('Expires', '0');
+            res.setHeader('Access-Control-Allow-Origin', '*');
+            Promise.resolve().then(() => {
+                const encoded = req.url.split('/')[2];
+                const file = req.url.slice(('/module/' + encoded + '/').length);
+                const source = decodeURIComponent(encoded);
+                res.type(path.extname(file.split('?')[0]) || 'application/octet-stream');
+                return fetchAsset(source, file);
+            }).then(upstream => {
+                res.status(upstream.status);
+                upstream.body.on('error', error => {
+                    if (!res.headersSent) res.status(502).end('Module stream failed');
+                    else res.destroy(error);
                 });
+                upstream.body.pipe(res);
+            }).catch(error => {
+                if (!res.headersSent) res.status(error.status >= 400 && error.status <= 599 ? error.status : 502).type('text/plain').end('Module fetch failed: ' + error.message);
+                else res.destroy(error);
+            });
         } else {
             res.send(deviceIP);
         }
@@ -59,6 +70,15 @@ module.exports.onStart = function () {
     const services = new Map();
     const queuedEvents = [];
     let modulesCache = null;
+    let pendingRefresh = null;
+    function refreshModules() {
+        if (!pendingRefresh) pendingRefresh = loadModules().then(modules => {
+            modulesCache = modules;
+            pendingRefresh = null;
+            return modules;
+        }, error => { pendingRefresh = null; throw error; });
+        return pendingRefresh;
+    }
 
     const currentModule = {
         name: '',
@@ -73,8 +93,7 @@ module.exports.onStart = function () {
         args: null
     };
 
-    loadModules().then(modules => {
-        modulesCache = modules;
+    refreshModules().then(modules => {
         const serviceModuleList = readConfig().autoLaunchServiceList;
         if (serviceModuleList.length > 0) {
             serviceModuleList.forEach(module => {
@@ -82,7 +101,7 @@ module.exports.onStart = function () {
                 if (service) startService(service, services);
             });
         }
-    });
+    }).catch(error => console.error(error));
 
 
     function createAdbConnection(ip, mdl) {
@@ -140,20 +159,15 @@ module.exports.onStart = function () {
 
             switch (type) {
                 case Events.AppControlData: {
-                    const moduleMetadata = [
-                        payload.package.substring(0, payload.package.indexOf('/')),
-                        payload.package.substring(payload.package.indexOf('/') + 1)
-                    ];
-                    const module = modulesCache.find(m => m.name === moduleMetadata[1]);
-
-                    if (!module) {
-                        return wsConn.send(wsConn.Event(Events.Error, 'App Control module not found.'));
-                    }
-
-                    appControlData.module = module;
-                    appControlData.args = payload.args;
-
-                    wsConn.send(wsConn.Event(Events.AppControlData, null));
+                    refreshModules().then(modules => {
+                        const module = modules.find(m => m.fullName === payload.package);
+                        if (!module || !module.appPath) {
+                            return wsConn.send(wsConn.Event(Events.Error, 'App Control module not found.'));
+                        }
+                        appControlData.module = module;
+                        appControlData.args = payload.args;
+                        wsConn.send(wsConn.Event(Events.AppControlData, null));
+                    }).catch(error => wsConn.send(wsConn.Event(Events.Error, error.message)));
                     break;
                 }
                 case Events.GetDebugStatus: {
@@ -178,22 +192,36 @@ module.exports.onStart = function () {
                     wsConn.isReady = true;
                     services.set('wsConn', wsConn);
 
-                    if (payload) {
-                        loadModules().then(modules => {
-                            modulesCache = modules;
-                            wsConn.send(wsConn.Event(Events.GetModules, modules));
-                        });
-                    } else wsConn.send(wsConn.Event(Events.GetModules, modulesCache));
+                    refreshModules().then(modules => {
+                        wsConn.send(wsConn.Event(Events.GetModules, modules));
+                    }).catch(error => wsConn.send(wsConn.Event(Events.Error, error.message)));
+                    break;
+                }
+                case Events.PrepareModule: {
+                    if (typeof payload !== 'string' || !payload) {
+                        wsConn.send(wsConn.Event(Events.PrepareModule, null));
+                        break;
+                    }
+                    loadModules(payload).then(modules => {
+                        const module = modules[0];
+                        if (!module || !module.appPath) {
+                            return wsConn.send(wsConn.Event(Events.PrepareModule, null));
+                        }
+                        wsConn.send(wsConn.Event(Events.PrepareModule, module));
+                    }).catch(() => wsConn.send(wsConn.Event(Events.PrepareModule, null)));
                     break;
                 }
                 case Events.LaunchModule: {
                     const mdl = payload;
                     currentModule.fullName = mdl.fullName;
+                    currentModule.resolvedSource = mdl.resolvedSource || mdl.fullName;
                     currentModule.name = mdl.name;
                     currentModule.appPath = mdl.appPath;
                     currentModule.moduleType = mdl.moduleType;
                     currentModule.packageType = mdl.packageType;
                     currentModule.serviceFile = mdl.serviceFile;
+                    currentModule.evaluateScriptOnDocumentStart = mdl.evaluateScriptOnDocumentStart;
+                    currentModule.mainFile = mdl.mainFile;
 
                     if (mdl.packageType === 'app') {
                         inDebug.webDebug = false;
