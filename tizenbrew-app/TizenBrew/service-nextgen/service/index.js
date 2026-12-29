@@ -222,24 +222,31 @@ module.exports.onStart = function () {
                     currentModule.serviceFile = mdl.serviceFile;
                     currentModule.evaluateScriptOnDocumentStart = mdl.evaluateScriptOnDocumentStart;
                     currentModule.mainFile = mdl.mainFile;
+                    currentModule.tizenAppId = mdl.tizenAppId;
 
-                    if (mdl.packageType === 'app') {
-                        inDebug.webDebug = false;
-                        inDebug.tizenDebug = false;
-                    } else {
-                        currentModule.mainFile = mdl.mainFile;
-                        currentModule.tizenAppId = mdl.tizenAppId;
-                        currentModule.evaluateScriptOnDocumentStart = mdl.evaluateScriptOnDocumentStart;
-                    }
-
-                    if (mdl.serviceFile) {
-                        if (services.has(mdl.fullName)) {
-                            if (services.get(mdl.fullName).hasCrashed) {
-                                services.delete(mdl.fullName);
-                                startService(mdl, services);
-                            }
-                        } else startService(mdl, services);
-                    }
+                    // The UI must never navigate until the script is available
+                    // and the debugger has acknowledged its preparation.
+                    Promise.resolve().then(() => {
+                        if (!mdl.serviceFile) return;
+                        const existing = services.get(mdl.fullName);
+                        if (!existing || existing.hasCrashed) {
+                            services.delete(mdl.fullName);
+                            return startService(mdl, services);
+                        }
+                    }).then(() => {
+                        const service = mdl.serviceFile && services.get(mdl.fullName);
+                        if (service && service.hasCrashed) throw new Error('Module service failed: ' + (service.error && service.error.message || 'unknown error'));
+                        return startDebugging.prepareModule(mdl, inDebug);
+                    }).then(() => {
+                        if (mdl.packageType === 'app') {
+                            inDebug.webDebug = false;
+                            inDebug.tizenDebug = false;
+                        }
+                        wsConn.send(wsConn.Event(Events.LaunchModule, mdl.fullName));
+                    }).catch(error => {
+                        console.error('Module launch failed: ' + error.message);
+                        wsConn.send(wsConn.Event(Events.Error, 'Module launch failed: ' + error.message));
+                    });
                     break;
                 }
                 case Events.StartService: {

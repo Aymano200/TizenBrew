@@ -6,58 +6,27 @@ const { Events } = require('./wsCommunication.js');
 const { readConfig } = require('./configuration.js');
 const WebSocket = require('ws');
 
-const modulesCache = new Map();
+const createInjection = require('./moduleInjection.js');
+const sessions = new Map();
+
+function prepareModule(mdl, inDebug) {
+    const injection = sessions.get(inDebug);
+    if (!injection) return Promise.reject(new Error('Debugger is not connected'));
+    return injection.prepare(mdl);
+}
 
 function startDebugging(port, queuedEvents, clientConn, ip, mdl, inDebug, appControlData, isAnotherApp, attempts) {
     if (!attempts) attempts = 1;
     if (!isAnotherApp) inDebug.tizenDebug = true;
     try {
         CDP({ port, host: ip, local: true }, (client) => {
-            client.Runtime.enable();
-            client.Debugger.enable();
-
-            client.on('Runtime.executionContextCreated', (msg) => {
-                if (!mdl.evaluateScriptOnDocumentStart && mdl.name !== '') {
-                    const cacheKey = (mdl.resolvedSource || mdl.fullName) + "/" + mdl.mainFile;
-                    const cache = immutable(mdl.resolvedSource) ? modulesCache.get(cacheKey) : null;
-                    if (cache) {
-                        client.Runtime.evaluate({ expression: cache, contextId: msg.context.id });
-                    } else {
-                        fetchAsset(mdl.resolvedSource || mdl.fullName, mdl.mainFile).then(res => res.text()).then(modFile => {
-                            if (immutable(mdl.resolvedSource)) {
-                                if (modulesCache.size >= 16) modulesCache.delete(modulesCache.keys().next().value);
-                                modulesCache.set(cacheKey, modFile);
-                            }
-                            client.Runtime.evaluate({ expression: modFile, contextId: msg.context.id });
-                        }).catch(e => {
-                            client.Runtime.evaluate({ expression: `alert("Failed to load module: '${mdl.fullName}'. Please relaunch TizenBrew to try again.")`, contextId: msg.context.id });
-                        });
-                    }
-                } else if (mdl.name !== '' && mdl.evaluateScriptOnDocumentStart) {
-                    const cacheKey = (mdl.resolvedSource || mdl.fullName) + "/" + mdl.mainFile;
-                    const cache = immutable(mdl.resolvedSource) ? modulesCache.get(cacheKey) : null;
-                    const clientConnection = clientConn.get('wsConn');
-                    if (cache) {
-                        client.Page.addScriptToEvaluateOnNewDocument({ expression: cache });
-                        sendClientInformation(clientConn, clientConnection.Event(Events.LaunchModule, mdl.fullName));
-                    } else {
-                        fetchAsset(mdl.resolvedSource || mdl.fullName, mdl.mainFile).then(res => res.text()).then(modFile => {
-                            if (immutable(mdl.resolvedSource)) {
-                                if (modulesCache.size >= 16) modulesCache.delete(modulesCache.keys().next().value);
-                                modulesCache.set(cacheKey, modFile);
-                            }
-                            sendClientInformation(clientConn, clientConnection.Event(Events.LaunchModule, mdl.fullName));
-                            client.Page.addScriptToEvaluateOnNewDocument({ expression: modFile });
-                        }).catch(e => {
-                            sendClientInformation(clientConn, clientConnection.Event(Events.LaunchModule, mdl.fullName));
-                            client.Page.addScriptToEvaluateOnNewDocument({ expression: `alert("Failed to load module: '${mdl.fullName}'. Please relaunch TizenBrew to try again.")` });
-                        });
-                    }
-                }
-            });
+            const injection = createInjection(client, fetchAsset, immutable);
+            if (!isAnotherApp) sessions.set(inDebug, injection);
+            injection.ready.catch(error => console.error('Debugger initialization failed: ' + error.message));
 
             client.on('disconnect', () => {
                 if (isAnotherApp) return;
+                if (sessions.get(inDebug) === injection) sessions.delete(inDebug);
 
                 inDebug.tizenDebug = false;
                 inDebug.webDebug = false;
@@ -134,4 +103,5 @@ function sendClientInformation(clientConn, data) {
     }, 500);
 }
 
+startDebugging.prepareModule = prepareModule;
 module.exports = startDebugging;

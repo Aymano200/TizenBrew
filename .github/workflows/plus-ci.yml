@@ -20,7 +20,7 @@ jobs:
         working-directory: tizenbrew-app/TizenBrew/service-nextgen/service
         run: npm ci
       - name: Regression tests
-        run: node --test tests/module-source.test.cjs
+        run: node --test tests/*.test.cjs
       - name: Build legacy service
         working-directory: tizenbrew-app/TizenBrew/service-nextgen/service
         run: |
@@ -190,6 +190,7 @@ jobs:
           {
             echo "Experimental fork of reisxd/TizenBrew (GPL-3.0)."
             echo "Source commit: $GITHUB_SHA"
+            echo "Widget 2.0.7: wait for TizenTube service and debugger preparation before navigation; retain revision-aware Yoru updates."
             echo "Legacy Tizen distributor profile; no physical TV test has been performed."
             echo "Use the official TizenBrew Installer with Aymano200/TizenBrew."
             echo "Signing mode: $SIGNING_MODE."

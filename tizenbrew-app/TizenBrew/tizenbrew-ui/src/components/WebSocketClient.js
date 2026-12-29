@@ -25,6 +25,7 @@ class Client {
         this.modulesLoaded = false;
         this.modules = [];
         this.preparingModule = false;
+        this.pendingLaunch = null;
     }
 
     onOpen() {
@@ -175,16 +176,24 @@ class Client {
             }
 
             case Events.LaunchModule: {
-                const module = this.modules.find(mdl => mdl.fullName === payload);
-
-                if (module) {
-                    for (const key of module.keys) {
-                        tizen.tvinputdevice.registerKey(key);
-                    }
-
-                    location.href = module.appPath;
+                const pending = this.pendingLaunch;
+                if (!pending || pending.module.fullName !== payload) break;
+                this.pendingLaunch = null;
+                const module = pending.module;
+                for (const key of module.keys) {
+                    tizen.tvinputdevice.registerKey(key);
                 }
-
+                location.href = pending.args
+                    ? module.appPath + (module.appPath.includes('?') ? '&' : '?') + pending.args
+                    : module.appPath;
+                break;
+            }
+            case Events.Error: {
+                if (this.pendingLaunch || this.preparingModule) {
+                    this.pendingLaunch = null;
+                    this.preparingModule = false;
+                    alert(payload);
+                }
                 break;
             }
         }
@@ -218,28 +227,16 @@ class Client {
             }
             else if (payload.type === 'appControl') {
                 const module = this.modules.find(m => m.fullName === payload.module.fullName) || payload.module;
-                for (const key of module.keys) {
-                    tizen.tvinputdevice.registerKey(key);
-                }
-
-                this.send({
-                    type: Events.LaunchModule,
-                    payload: module
-                });
-
-                module.appPath.includes('?') ? location.href = `${module.appPath}&${payload.args}` : location.href = `${module.appPath}?${payload.args}`;
+                this.launchPrepared(module, payload.args);
             }
         }
     }
 
-    launchPrepared(module) {
-        for (const key of module.keys) {
-            tizen.tvinputdevice.registerKey(key);
-        }
+    launchPrepared(module, args) {
+        if (this.pendingLaunch) return;
+        this.pendingLaunch = {module, args};
         this.send({ type: Events.LaunchModule, payload: module });
-        if (!module.evaluateScriptOnDocumentStart) {
-            location.href = module.appPath;
-        }
+        // Navigation happens only after the service acknowledges preparation.
     }
 
     processPendingEvents() {
@@ -253,7 +250,7 @@ class Client {
 
     send(data) {
         if (data.type === Events.PrepareModule) {
-            if (this.preparingModule) return;
+            if (this.preparingModule || this.pendingLaunch) return;
             this.preparingModule = true;
         }
         this.socket.send(JSON.stringify(data));

@@ -17,7 +17,7 @@ function startService(mdl, services) {
     sandbox['tizen'] = global.tizen;
     sandbox['module'] = { exports: {} };
 
-    fetchAsset(mdl.resolvedSource || mdl.fullName, mdl.serviceFile)
+    return fetchAsset(mdl.resolvedSource || mdl.fullName, mdl.serviceFile)
         .then(res => res.text())
         .then(script => {
             services.set(mdl.fullName, {

@@ -1,4 +1,4 @@
-# TizenBrew Plus — 0.1 alpha (2026-12-29)
+# TizenBrew Plus — TizenTube launch fix (widget 2.0.7)
 
 ## Scope / licence
 
@@ -11,6 +11,10 @@ An experimental GPL-3.0-only modification of [TizenBrew](https://github.com/reis
 - Module list refreshes when requested; clicking a module resolves it once more through a new PrepareModule event. Automatic launch uses the refreshed list. Injection-cache keys now use resolved source and main path. TizenTube's mod and service source paths are retained. Already running background services are not forcibly killed or restarted; restart TizenBrew after their update.
 - If resolving an alias fails, the last successful metadata snapshot can be used during the current service process. First use may fall back to CDN alias for compatibility, with no guarantee of freshness; see console logs. GitHub unauthenticated API limits and npm range-resolution CDN lag still apply. Network connectivity to GitHub, raw GitHub, npm and jsDelivr required. Assets on third-party hosts or managed by a module's own service worker are not controlled by this proxy.
 - Scoped npm default TizenTube identifier stays `npm/@foxreis/tizentube`. Its upstream manifest declares `packageType: mods`, `main: dist/userScript.js`, `serviceFile: dist/service.js` and a YouTube TV URL; these fields remain unchanged.
+
+## TizenTube launch regression (2.0.7)
+
+The previous launch flow allowed the UI to leave immediately after sending a WebSocket event while the service still had to fetch the mod script. For non-document-start mods such as TizenTube, that could leave the YouTube execution context without the script (or delay evaluation until it was too late). Both upstream and the fork had an implicit timing dependency; revision-aware fetching made it particularly important to remove it. The launcher now awaits service startup and script preparation before navigating, reports launch failures, and keeps the revision-aware cache for Yoru and other modules. Document-start registration also uses the CDP source parameter and waits for confirmation instead of depending on a new context before navigation. Mocked regression tests cover the ordering and failure paths. Real-device validation remains required.
 
 ## Build on Windows or Linux
 
@@ -67,7 +71,7 @@ If SDK creates a different filename, use that exact filename. If the official ap
 
 Run from the repository root after installing the service dependencies:
 ```bash
-node --test tests/module-source.test.cjs
+node --test tests/*.test.cjs
 ```
 
 The tests simulate fresh GitHub commits, pinned commits, scoped npm packages, tags/ranges, and rejection of invalid paths and HTTP errors. These are mocked tests, not live CDN/Tizen tests. CI build workflow builds JS bundles without signing, and retains the original tagged release workflow; do not push a release tag until you have configured legitimate signing or disabled that workflow. The local patch does not include a WGT.
