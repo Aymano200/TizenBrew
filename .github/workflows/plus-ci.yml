@@ -117,7 +117,7 @@ jobs:
                   continue
               for item in profile:
                   for key, value in item.attrib.items():
-                      item.set(key, value.replace('$GITHUB_WORKSPACE', os.environ['GITHUB_WORKSPACE']).replace('$KEY_PW', os.environ['SIGN_PASSWORD']))
+                      item.set(key, value.replace('$GITHUB_WORKSPACE', os.environ['GITHUB_WORKSPACE']).replace('$KEY_PW', ''))
           ET.ElementTree(root).write(os.environ['PROFILES_FILE'], encoding='UTF-8', xml_declaration=True)
           PY
           "$cli" cli-config "profiles.path=$profiles"
@@ -131,14 +131,15 @@ jobs:
           trap 'rm -f "$RUNNER_TEMP/tizen-author-password"' EXIT
           export TIZEN_CLI="$cli"
           expect <<'TCL'
-          set timeout 180
+          set timeout 45
           set author_attempts 0
           set distributor_attempts 0
           spawn -noecho $env(TIZEN_CLI) package -t wgt -s TizenBrew-Old -o "$env(GITHUB_WORKSPACE)/plus-release" -- "$env(RUNNER_TEMP)/plus-widget"
           expect {
-              -re {(?i)author password:} {
+              -re {(?i)author[[:space:]]+password[[:space:]]*:} {
                   incr author_attempts
                   if {$author_attempts > 1} {exit 1}
+                  send_user "\nSupplying author password (hidden).\n"
                   log_user 0
                   send -- "$env(SIGN_PASSWORD)\r"
                   log_user 1
@@ -152,7 +153,16 @@ jobs:
                   log_user 1
                   exp_continue
               }
-              timeout { exit 124 }
+              -re {(?i)yes:[[:space:]]*\(y\),[[:space:]]*no:[[:space:]]*\(n\)[[:space:]]*\?} {
+                  send_user "\nDeclining password storage.\n"
+                  send -- "N\r"
+                  exp_continue
+              }
+              -re {(?i)(save|remember).*password[^\r\n]*\?} {
+                  send -- "N\r"
+                  exp_continue
+              }
+              timeout { send_user "\nTimed out waiting for signing CLI.\n"; exit 124 }
               eof { exit [lindex [wait] 3] }
           }
           TCL
