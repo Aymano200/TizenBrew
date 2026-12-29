@@ -117,7 +117,7 @@ jobs:
                   continue
               for item in profile:
                   for key, value in item.attrib.items():
-                      item.set(key, value.replace('$GITHUB_WORKSPACE', os.environ['GITHUB_WORKSPACE']).replace('$KEY_PW', ''))
+                      item.set(key, value.replace('$GITHUB_WORKSPACE', os.environ['GITHUB_WORKSPACE']).replace('$KEY_PW', os.environ['SIGN_PASSWORD']))
           ET.ElementTree(root).write(os.environ['PROFILES_FILE'], encoding='UTF-8', xml_declaration=True)
           PY
           "$cli" cli-config "profiles.path=$profiles"
@@ -128,7 +128,7 @@ jobs:
           mkdir -p "$GITHUB_WORKSPACE/plus-release"
           export SIGN_PASSWORD="$(cat "$RUNNER_TEMP/tizen-author-password")"
           echo "::add-mask::$SIGN_PASSWORD"
-          trap 'rm -f "$RUNNER_TEMP/tizen-author-password"' EXIT
+          trap 'rm -f "$RUNNER_TEMP/tizen-author-password" "$GITHUB_WORKSPACE/tizen-studio-data/profile/profiles.xml"' EXIT
           export TIZEN_CLI="$cli"
           # The legacy Java CLI can buffer its prompt on a headless runner.
           # Feed its input before waiting for any prompt.
