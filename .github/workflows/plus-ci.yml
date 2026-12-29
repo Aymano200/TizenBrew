@@ -102,6 +102,7 @@ jobs:
             echo "SIGNING_MODE=temporary" >> "$GITHUB_ENV"
             echo "::warning::Temporary author certificate: this build cannot reliably update an earlier installation in place."
           fi
+          printf '%s' "$SIGN_PASSWORD" > "$RUNNER_TEMP/tizen-author-password"
           test -s "$author_dir/tizenbrew-author.p12"
           test -s "$sdk/tools/certificate-generator/certificates/distributor/sdk-public/tizen-distributor-signer.p12"
           profiles="$GITHUB_WORKSPACE/tizen-studio-data/profile/profiles.xml"
@@ -125,7 +126,37 @@ jobs:
           set -euo pipefail
           cli="$GITHUB_WORKSPACE/tizen-studio/tools/ide/bin/tizen"
           mkdir -p "$GITHUB_WORKSPACE/plus-release"
-          timeout 180 "$cli" package -t wgt -s TizenBrew-Old -o "$GITHUB_WORKSPACE/plus-release" -- "$RUNNER_TEMP/plus-widget"
+          export SIGN_PASSWORD="$(cat "$RUNNER_TEMP/tizen-author-password")"
+          echo "::add-mask::$SIGN_PASSWORD"
+          trap 'rm -f "$RUNNER_TEMP/tizen-author-password"' EXIT
+          export TIZEN_CLI="$cli"
+          expect <<'TCL'
+          set timeout 180
+          set author_attempts 0
+          set distributor_attempts 0
+          spawn -noecho $env(TIZEN_CLI) package -t wgt -s TizenBrew-Old -o "$env(GITHUB_WORKSPACE)/plus-release" -- "$env(RUNNER_TEMP)/plus-widget"
+          expect {
+              -re {(?i)author password:} {
+                  incr author_attempts
+                  if {$author_attempts > 1} {exit 1}
+                  log_user 0
+                  send -- "$env(SIGN_PASSWORD)\r"
+                  log_user 1
+                  exp_continue
+              }
+              -re {(?i)distributor.*password:} {
+                  incr distributor_attempts
+                  if {$distributor_attempts > 1} {exit 1}
+                  log_user 0
+                  send -- "tizenpkcs12passfordsigner\r"
+                  log_user 1
+                  exp_continue
+              }
+              timeout { exit 124 }
+              eof { exit [lindex [wait] 3] }
+          }
+          TCL
+          unset SIGN_PASSWORD
           mapfile -t widgets < <(find "$GITHUB_WORKSPACE/plus-release" -maxdepth 1 -type f -name '*.wgt')
           test "${#widgets[@]}" -eq 1
           final="$GITHUB_WORKSPACE/plus-release/TizenBrewPlus.wgt"
