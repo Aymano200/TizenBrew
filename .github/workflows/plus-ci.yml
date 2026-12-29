@@ -130,42 +130,30 @@ jobs:
           echo "::add-mask::$SIGN_PASSWORD"
           trap 'rm -f "$RUNNER_TEMP/tizen-author-password"' EXIT
           export TIZEN_CLI="$cli"
-          expect <<'TCL'
-          set timeout 45
-          set author_attempts 0
-          set distributor_attempts 0
-          spawn -noecho $env(TIZEN_CLI) package -t wgt -s TizenBrew-Old -o "$env(GITHUB_WORKSPACE)/plus-release" -- "$env(RUNNER_TEMP)/plus-widget"
+          # The legacy Java CLI can buffer its prompt on a headless runner.
+          # Feed its input before waiting for any prompt.
+          if ! printf '%s\nN\n' "$SIGN_PASSWORD" | timeout 60 "$cli" package -t wgt -s TizenBrew-Old -o "$GITHUB_WORKSPACE/plus-release" -- "$RUNNER_TEMP/plus-widget"; then
+            echo "::warning::Noninteractive signing did not complete; retrying with a terminal."
+            expect <<'TCL'
+          set timeout 60
+          spawn -noecho bash -c {stty -echo; exec "$@"} bash $env(TIZEN_CLI) package -t wgt -s TizenBrew-Old -o "$env(GITHUB_WORKSPACE)/plus-release" -- "$env(RUNNER_TEMP)/plus-widget"
+          # Do not wait for a prompt that may not be flushed.
+          after 2000
+          log_user 0
+          send -- "$env(SIGN_PASSWORD)\r"
+          after 1500
+          send -- "N\r"
+          log_user 1
           expect {
-              -re {(?i)author[[:space:]]+password[[:space:]]*:} {
-                  incr author_attempts
-                  if {$author_attempts > 1} {exit 1}
-                  send_user "\nSupplying author password (hidden).\n"
-                  log_user 0
-                  send -- "$env(SIGN_PASSWORD)\r"
-                  log_user 1
-                  exp_continue
-              }
               -re {(?i)distributor.*password:} {
-                  incr distributor_attempts
-                  if {$distributor_attempts > 1} {exit 1}
-                  log_user 0
                   send -- "tizenpkcs12passfordsigner\r"
-                  log_user 1
-                  exp_continue
-              }
-              -re {(?i)yes:[[:space:]]*\(y\),[[:space:]]*no:[[:space:]]*\(n\)[[:space:]]*\?} {
-                  send_user "\nDeclining password storage.\n"
-                  send -- "N\r"
-                  exp_continue
-              }
-              -re {(?i)(save|remember).*password[^\r\n]*\?} {
-                  send -- "N\r"
                   exp_continue
               }
               timeout { send_user "\nTimed out waiting for signing CLI.\n"; exit 124 }
               eof { exit [lindex [wait] 3] }
           }
           TCL
+          fi
           unset SIGN_PASSWORD
           mapfile -t widgets < <(find "$GITHUB_WORKSPACE/plus-release" -maxdepth 1 -type f -name '*.wgt')
           test "${#widgets[@]}" -eq 1
