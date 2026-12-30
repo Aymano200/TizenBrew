@@ -183,9 +183,16 @@ class Client {
                 for (const key of module.keys) {
                     tizen.tvinputdevice.registerKey(key);
                 }
-                location.href = pending.args
+                // Only Yoru uses the signed native AVPlay host. Mods such as
+                // TizenTube retain the upstream navigation and injection path.
+                const target = pending.args
                     ? module.appPath + (module.appPath.includes('?') ? '&' : '?') + pending.args
                     : module.appPath;
+                if (module.packageType === 'app' && /^gh\/Aymano200\/Yoru(?:@[\w.-]+)?$/i.test(module.fullName)) {
+                    location.href = 'yoru-native.html?module=' + encodeURIComponent(target);
+                } else {
+                    location.href = target;
+                }
                 break;
             }
             case Events.Error: {
