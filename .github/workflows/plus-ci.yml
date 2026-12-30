@@ -33,6 +33,8 @@ jobs:
           npm ci --force
           npm run build
           test -s dist/index.html
+          test -s dist/yoru-native.html
+          test -s dist/yoru-native.js
       - uses: actions/upload-artifact@v4
         with:
           name: unsigned-js-bundles
@@ -165,7 +167,7 @@ jobs:
           with zipfile.ZipFile(sys.argv[1]) as widget:
               names = set(widget.namelist())
               required = {'config.xml', 'icon.png', 'author-signature.xml', 'signature1.xml',
-                          'tizenbrew-ui/dist/index.html', 'service-nextgen/service/dist/index.js'}
+                          'tizenbrew-ui/dist/index.html', 'tizenbrew-ui/dist/yoru-native.html', 'tizenbrew-ui/dist/yoru-native.js', 'service-nextgen/service/dist/index.js'}
               missing = required - names
               if missing:
                   raise SystemExit('Missing WGT entries: ' + ', '.join(sorted(missing)))
