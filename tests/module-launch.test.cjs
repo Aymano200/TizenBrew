@@ -120,13 +120,13 @@ test('document-start registers source and waits for debugger confirmation', asyn
     await injection.prepare({packageType:'app'});
     assert.deepEqual(client.calls,[['remove',{identifier:'registered'}]]);
 });
-test('Yoru app does not download or inject a mod script and uses latest prepared URL', async () => {
+test('Yoru app uses the packaged AVPlay host and latest prepared URL without mod injection', async () => {
     const client = mockDebugger();
     const injection = createInjection(client, () => {throw new Error('unexpected script fetch');},source.immutable);
     const {ui, Events, sent, location} = loadUI();
     const id = 'gh/Aymano200/Yoru';
-    const old = {fullName:id,packageType:'app',keys:[],appPath:'http://127.0.0.1:8081/module/old/index.html'};
-    const fresh = {...old,appPath:'http://127.0.0.1:8081/module/new/index.html'};
+    const old = {fullName:id,packageType:'app',keys:[],appPath:'http://127.0.0.1:8081/module/'+encodeURIComponent(id+'@'+'a'.repeat(40))+'/app/v0.3.1/index.html'};
+    const fresh = {...old,appPath:'http://127.0.0.1:8081/module/'+encodeURIComponent(id+'@'+'b'.repeat(40))+'/app/v0.3.1/index.html'};
     ui.modules = [old];
     ui.send({type:Events.PrepareModule,payload:id});
     ui.onMessage({data:JSON.stringify({type:Events.PrepareModule,payload:fresh})});
@@ -134,7 +134,7 @@ test('Yoru app does not download or inject a mod script and uses latest prepared
     assert.equal(sent[1].payload.appPath,fresh.appPath);
     await injection.prepare(fresh);
     ui.onMessage({data:JSON.stringify({type:Events.LaunchModule,payload:id})});
-    assert.equal(location.href,fresh.appPath);
+    assert.equal(location.href,'yoru-native.html?module='+encodeURIComponent(fresh.appPath));
     client.emit('Runtime.executionContextCreated',{context:{id:2}});
     assert.deepEqual(client.calls,[]);
 });
@@ -210,4 +210,12 @@ test('crashed TizenTube service reports the error instead of opening unmodified 
     assert.equal(messages.length,1);
     assert.equal(messages[0].type,Events.Error);
     assert.match(messages[0].payload,/service unavailable/);
+});
+
+test('other app modules still launch directly, without the Yoru host', () => {
+    const {ui, Events, location} = loadUI();
+    const app = {fullName:'gh/example/other',packageType:'app',keys:[],appPath:'http://127.0.0.1:8081/module/other/index.html'};
+    ui.launchPrepared(app);
+    ui.onMessage({data:JSON.stringify({type:Events.LaunchModule,payload:app.fullName})});
+    assert.equal(location.href,app.appPath);
 });
